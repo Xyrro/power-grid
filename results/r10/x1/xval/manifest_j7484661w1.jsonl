@@ -1,0 +1,4 @@
+{"bench": "uc12", "set": "val", "k": 27, "rc": 0, "start": 1796230019.6879823, "wall": 251.14833092689514, "loadavg0": 8.1, "loadavg1": 15.72, "host": "atl1-1-01-005-2-1.pace.gatech.edu", "cpus": [1], "job": "7484661", "tag": "j7484661w1"}
+{"bench": "uc12", "set": "val", "k": 216, "rc": 0, "start": 1796230270.8446965, "wall": 90.2446973323822, "loadavg0": 15.72, "loadavg1": 16.24, "host": "atl1-1-01-005-2-1.pace.gatech.edu", "cpus": [1], "job": "7484661", "tag": "j7484661w1"}
+{"bench": "uc12", "set": "val", "k": 288, "rc": 0, "start": 1796230361.094126, "wall": 106.41749739646912, "loadavg0": 16.24, "loadavg1": 16.13, "host": "atl1-1-01-005-2-1.pace.gatech.edu", "cpus": [1], "job": "7484661", "tag": "j7484661w1"}
+{"bench": "uc12", "set": "val", "k": 357, "rc": 0, "start": 1796230467.5265284, "wall": 12.190922498703003, "loadavg0": 16.13, "loadavg1": 16.1, "host": "atl1-1-01-005-2-1.pace.gatech.edu", "cpus": [1], "job": "7484661", "tag": "j7484661w1"}

@@ -7,8 +7,8 @@ A side study that (wrongly) read "switching status" as transmission-line switchi
 The studies below use different gap and speed-up conventions; every result re-scored under one protocol (gap to the
 tightest proven bound over all runs, no instance dropped, geometric-mean paired speed-ups):
 [`unified_metrics.md`](unified_metrics.md); every method whose models exist was then re-timed on one machine
-(`results/unified/step2.md`). The current recommended pipeline is the aggregated certified one of §8c
-([`methods/agg.md`](methods/agg.md), `results/agg/report.md`), which builds on §8b's.*
+(`results/unified/step2.md`). The current recommended pipeline is §8d's (rounds 10–11, [`methods/r10.md`](methods/r10.md),
+`results/r11/report.md`), which builds on §8c's aggregated certified pipeline and §8b's.*
 
 **TL;DR** (RTS-GMLC, 73 thermal units; B1 = one hour, B2 = twelve hours with min up/down, ramping, start-ups).
 
@@ -92,6 +92,16 @@ tightest proven bound over all runs, no instance dropped, geometric-mean paired 
    geometric mean (1.69×) at 0.13 % against 3.9 %, and on the 20 instances as distributed is 11× faster than the full
    MILP. Round 9 (the margins as a network input) gives better-calibrated networks but no faster pipeline: on RTS-GMLC
    the remaining time is proving the bound, which better fixings cannot remove.
+17. **Rounds 10–11 (§8d): the same pipeline 2.4× faster, every answer proven, 20× faster than Learning to Fix.** Round
+   10 removes waste, exactly: the LP relaxation solved on the aggregated screened model (4× faster, same bound and
+   prices), probing that fixes every decision whose flip costs more than the proof's target (1 − ε) C, and the proof run
+   as bound work (no sub-MIP heuristics, no root restarts). Round 11 makes the system's implied capacity and
+   minimum-generation rows explicit, so the solver's cuts close the weak LP relaxations (lumpy commitments on
+   low-cost, high-renewable days) several times faster. 12 h test: **0.120 % (max 0.50 %) at 42.9×**; against Learning
+   to Fix in the same process **19.6× [15.8, 24.8] faster and −0.557 pp**; against round 8 **2.42× [2.21, 2.67] at the
+   same accuracy**; shifted sets 28.2× (13.4× over Learning to Fix). Without learning 29.9× (12 h), 27.9× (24 h), 13.9×
+   (congested), 2.0–2.3× over round 8's. The exact aggregated MILP with the rows (no learning, no fixing) is 8.3× faster
+   than the full MILP at 0.1 % (1.57× over round 8's).
 
 ## 1. The framework and the benchmarks
 
@@ -1143,6 +1153,60 @@ aggregated full MILP with probing fixings. Learning-free: the same with the prob
   step's time limit (5 of 300 learned 12-hour answers hit it, against 30 for the full MILP at 0.5 %); single-threaded,
   one CPU type.
 
+## 8d. Rounds 10–11: the certified pipeline's costly steps, rethought, and the capacity rows made explicit
+
+[`methods/r10.md`](methods/r10.md), `results/r11/report.md`. Exploration on validation instances only (two batches on
+PACE, local probes), plans fixed before each validation pass (360 instances per round), one test pass for both rounds
+(400 instances read once, with round 8's choices, the full MILPs and Learning to Fix re-solved in the same process on
+one core, Xeon Gold 6226).
+
+**Where round 8's time went.** On the 58 % of instances the LP bound proves, 0.35 s of which 0.20 s is the LP
+relaxation of the B-theta network; on the other 42 %, 5.6 s of which 4.4 s is the proof, and in HiGHS's logs of the slow
+proofs the time goes to restarting the root cut loop and to sub-MIP heuristics looking for a schedule the candidate
+already is. In 97 of those 153 validation instances the LP bound is more than 0.5 % below the best known bound (up to
+13 %): high-renewable, low-cost days where the LP runs the 400 MW nuclear unit (396 MW minimum) at 0.93 and combustion
+turbines at fractions.
+
+**R10a. The LP relaxation on the aggregated screened model (exact).** Copper plate, line rows added while violated,
+HiGHS hot-started; same optimum as the B-theta LP, prices recovered from the duals (balance dual + line duals × PTDF);
+4× faster on PACE, and its line set seeds the reduced MILP.
+
+**R10b. Gap-aware probing (exact).** The proof only has to rule out schedules cheaper than (1 − ε) C, so every decision
+whose flip costs more than (1 − ε) C − z_LP is fixed (round 8: C − z_LP) and the proof stops when the restricted bound
+reaches (1 − ε) C; min(restricted bound, (1 − ε) C) is a bound of the full problem.
+
+**R10c. The proof as bound work.** Sub-MIP heuristics (RINS, RENS) off in the reduced MILP and the proof, no root
+restarts in the proof. All heuristics off is slower when the reduced schedule is poor (its own heuristics are what
+find the better schedule there), as round 8 found.
+
+**R11. The system's implied rows, explicit (exact).** Per hour: Σ pmax·U + renewables + shed + shortfall ≥ demand +
+reserve (the headroom rows summed with the balance and the reserve requirement) and Σ pmin·U + renewables − spill ≤
+demand. The LP relaxation is unchanged; the cut separators now see the capacity knapsack over the lumpy counts. On 24
+proof-step validation instances (local probe) the proof time falls from 115 s to 25 s in total (#13: 52 s → 3 s).
+
+| 12 h, 120 test instances | gap mean | max | speed-up |
+|---|---|---|---|
+| full MILP, 0.1 % / 0.5 % | 0.173 / 0.203 | 3.74 / 2.15 | 1.0× / 2.1× |
+| Learning to Fix (as published) | 0.677 | 5.85 | 2.2× |
+| round 8: certified, learned / no learning | 0.119 / 0.119 | 0.49 / 0.50 | 17.7× / 13.1× |
+| round 8: aggregated MILP, 0.5 % | 0.099 | 0.49 | 5.3× |
+| round 10: certified, learned / no learning | 0.130 / 0.122 | 0.50 / 0.50 | 36.5× / 22.3× |
+| **round 11: certified, learned** | **0.120** | **0.50** | **42.9×** |
+| **round 11: certified, no learning** | **0.119** | 0.50 | **29.9×** |
+| **round 11: aggregated MILP + capacity rows, 0.5 % (exact)** | 0.101 | 0.50 | **8.3×** |
+
+* Against Learning to Fix: 19.64× [15.79, 24.75] faster and −0.557 pp (learned), 13.71× and −0.558 pp (no learning); on
+  the 180 shifted instances 13.36× and −5.62 pp (learned 0.126 %, max 0.50 %, at 28.2×).
+* Against round 8: 2.42× [2.21, 2.67] at the same accuracy (+0.001 pp; learned, 12 h), 2.19× (shifts), 2.28× / 2.03× /
+  2.16× (learning-free: 12 h / 24 h / congested). Round 10 alone: 2.07× (learned, 12 h).
+* No round 11 pipeline answer hit the proof's time limit (400 instances; round 8's: 5).
+* Negative or neutral (validation): heuristics off for every candidate, an objective cutoff in the proof, a warm-started
+  LP basis from the nearest training instance (1.3× on the LP only), a primal target for the reduced MILP, round-first
+  pricing on the aggregated model, a hot-started restricted LP (never integral), δ = 0.1; the reserve capability row
+  (mixed, not validated); capacity rows with renewables at their availability (weaker).
+* Caveats: one network family, no learned 24 h / congested model; on the congested lines the copper-plate rows help
+  less (exact MILP 1.11×); single-threaded, one CPU type in the test.
+
 ## 9. Recommendations for the framework, box by box
 
 | box | change | evidence |
@@ -1152,7 +1216,7 @@ aggregated full MILP with probing fixings. Learning-free: the same with the prob
 | MILP labels | **optional**: imitate the repaired LP relaxation instead (18× cheaper on B1, 87× on B2) — same results after fine-tuning; self-training with reduced MILPs gives near-MILP labels at 37 % of the cost. To scale the data, use polished labels (one reduced MILP around a teacher's confident decisions, 4.7 s each): cheap LP labels stop improving with more data, polished labels do not (they also scale to 24 h and to the congested benchmark, with no full MILP). Do not train from scratch. | U8, V4, W2, Y3, Z2, Z3 |
 | decoding | min up/down repair (DP) and the **block adequacy repair** (min up/down-aware, no solver) on every prediction; check 2–15 candidates with the LP when time allows. | U3, U4, V2, W1 |
 | LP solver | keep it as the last step: always feasible with priced slacks, 30 ms (B1), and the source of the training signal. | all |
-| with a MILP | **the aggregated certified pipeline (§8c)**: as §8b's, on a model where identical units are integer counts (exact), with Lagrangian probing fixing in the proof step what no cheaper schedule can change: 0.103 % at 17.5× on 12 h, 7.2× faster than Learning to Fix at a fifth of its error, 0.07–0.12 % on every shift; without learning (the probing margins rank the decisions) 13–14× on 12 h and 24 h. Solve every exact MILP on the aggregated screened model (3.1× faster at 0.1 %). Previously, **the certified pipeline (§8b)**: one LP relaxation; fix every decision the GNN gives min(p, 1 − p) ≤ 0.02 (one threshold) and release rows min up/down cannot complete; solve the reduced MILP at 0.5 % on the **screened network** (copper plate + the lines the relaxation loads to ≥ 99 %, every flow checked and violated lines added); keep it if the LP bound is within 0.5 %, otherwise let the screened full MILP, warm-started, prove or improve it: 0.115 % at 12.9× on 12 h, every answer proven within 0.5 % unless the proof step hits its time limit, 0.08–0.14 % on every shift. Solve every MILP, full or reduced, on the screened network (exact; 2–3× faster where few lines bind). Superseded: the paper's joint tuning on ensemble probabilities with guards and a bound check (§7–8: 0.23 % at 6.0× in the same run). | U5, V3, W2, W3, Y1–Y6, Z1–Z3, §8b |
+| with a MILP | **the certified pipeline of §8d**: §8c's on the aggregated screened model, with the LP relaxation solved on that model too, gap-aware probing in the proof, the proof run without sub-MIP heuristics or root restarts, and the system's capacity and minimum-generation rows explicit in every MILP: 0.120 % at 42.9× on 12 h (max 0.50 %, every answer proven), 19.6× faster than Learning to Fix, 2.4× faster than §8c; without learning 29.9× (12 h), 27.9× (24 h), 13.9× (congested). Add the capacity rows to every exact MILP too (1.1–1.6× at 0.5 %). Before that, **the aggregated certified pipeline (§8c)**: as §8b's, on a model where identical units are integer counts (exact), with Lagrangian probing fixing in the proof step what no cheaper schedule can change: 0.103 % at 17.5× on 12 h, 7.2× faster than Learning to Fix at a fifth of its error, 0.07–0.12 % on every shift; without learning (the probing margins rank the decisions) 13–14× on 12 h and 24 h. Solve every exact MILP on the aggregated screened model (3.1× faster at 0.1 %). Previously, **the certified pipeline (§8b)**: one LP relaxation; fix every decision the GNN gives min(p, 1 − p) ≤ 0.02 (one threshold) and release rows min up/down cannot complete; solve the reduced MILP at 0.5 % on the **screened network** (copper plate + the lines the relaxation loads to ≥ 99 %, every flow checked and violated lines added); keep it if the LP bound is within 0.5 %, otherwise let the screened full MILP, warm-started, prove or improve it: 0.115 % at 12.9× on 12 h, every answer proven within 0.5 % unless the proof step hits its time limit, 0.08–0.14 % on every shift. Solve every MILP, full or reduced, on the screened network (exact; 2–3× faster where few lines bind). Superseded: the paper's joint tuning on ensemble probabilities with guards and a bound check (§7–8: 0.23 % at 6.0× in the same run). | U5, V3, W2, W3, Y1–Y6, Z1–Z3, §8b |
 | Model 2 | if a fast dispatch estimate is needed, use the physics decoder (unit positions → closed-form balance → VA from DC power flow) and price the implied shedding / reserve shortfall. Do not use it as a screener when the exact LP is affordable. | U6 |
 | dashed arrow | **replace the learned critic by the exact LP** (sampled commitments scored by the LP; or the LP's sensitivities). A learned Model 2 critic made Model 1 worse in every variant. | U6 |
 | validation / test | report the share of instances without shedding / reserve shortfall (against the MILP's own share) and the median cost gap from the exact LP; the mean gap is dominated by penalty-priced instances. Drop MSE to one MILP solution. Compare every learned speed-up with the full MILP at a 0.5–1 % gap and with the paper's tuning on the LP relaxation, time them on the same core, and test under load, renewable, outage and topology shifts. Report the gap tail (max, share above 1 %) alongside the mean, and estimate how often tuned thresholds break ε on held-out validation instances before testing. | U7, Y1, Y4, Z2 |
@@ -1183,6 +1247,10 @@ aggregated full MILP with probing fixings. Learning-free: the same with the prob
 10. **After round 8**: on RTS-GMLC the remaining time is the proof of the bound on instances whose LP relaxation is weak
    (better fixings no longer help: round 9); stronger relaxations or cut reuse across instances, the aggregation for the
    PGLib formulation (start-up categories, initial conditions) and parallel reduced-MILP / proof steps are next.
+11. **After rounds 10–11**: area capacity rows with tie-line limits for congested networks (needs a validation split of
+   the congested benchmark, never generated), the reserve capability row, a learned model for 24 h and the congested
+   lines, and the round 10–11 changes on PGLib-UC (whose LP relaxation is already tight: the gain there would come from
+   the aggregated LP and hot-started dispatch LPs, not from the rows).
 
 ## 11. Reproducibility and caveats
 

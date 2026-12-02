@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
+import highspy
 import numpy as np
 import scipy.sparse as sp
 
@@ -208,6 +210,15 @@ class AggScreenedUC:
                     U[t, g] = int(round(xa[b["new_of"][o + t * G + g]]))
         return U
 
+    def slack(self, xa, b):
+        """total load shed, over-generation and reserve shortfall (p.u. h) of an aggregated solution"""
+        mc = self.mc
+        tot = 0.0
+        for name in ("shed", "spill", "short"):
+            o, k = mc.off[name]
+            tot += float(xa[b["new_of"][o:o + k * self.T]].sum())
+        return tot
+
     def disaggregate(self, xa, sc, b):
         """per-unit schedule [T, G] of an aggregated solution: in every hour a group stops its units that have been on
         longest and starts those off longest (minimum times then hold whenever the counts satisfy the group rows)"""
@@ -249,13 +260,120 @@ class AggScreenedUC:
                         mask[b["new_of"][mc.ix(name, t, g)]] = True
         return mask
 
+    def relaxation(self, sc):
+        """LP relaxation of the full network solved on the aggregated screened model (round 10): copper plate, line rows
+        added while the LP solution overloads a line (HiGHS hot-started from the previous basis). Same optimum as the
+        B-theta LP (every line limit holds at the end, and the aggregated LP equals the per-unit one); its duals give
+        the same prices: lmp[t, n] = balance dual + sum over monitored lines of line dual x PTDF[l, n], mu[t] = reserve
+        dual. Returns the fields of UCModel.solve_dispatch(relax=True) the pipelines read: obj, u [T, G] (each group's
+        count split equally among its members), lmp [T, N], mu [T], flow [T, L], plus x (aggregated), mon (the line
+        rows it needed) and time."""
+        t0 = time.perf_counter()
+        b = self.model(getattr(sc, "g_out", ()) or ())
+        lo, hi, lb, ub = self.bounds(sc, b)
+        A = sp.csc_matrix(b["A"])
+        lp = highspy.HighsLp()
+        lp.num_col_, lp.num_row_ = A.shape[1], A.shape[0]
+        lp.col_cost_ = np.asarray(b["c"], float)
+        lp.col_lower_, lp.col_upper_ = lb, ub
+        lp.row_lower_, lp.row_upper_ = lo, hi
+        lp.a_matrix_.format_ = highspy.MatrixFormat.kColwise
+        lp.a_matrix_.num_col_, lp.a_matrix_.num_row_ = A.shape[1], A.shape[0]
+        lp.a_matrix_.start_ = A.indptr.astype(np.int32)
+        lp.a_matrix_.index_ = A.indices.astype(np.int32)
+        lp.a_matrix_.value_ = A.data.astype(float)
+        h = highspy.Highs()
+        h.setOptionValue("output_flag", False)
+        h.setOptionValue("threads", 1)
+        h.passModel(lp)
+        order = []
+        while True:
+            h.run()
+            x = np.array(h.getSolution().col_value)
+            new = sorted(self.violated(x, sc, b) - set(order))
+            if not new:
+                break
+            R, rlo, rhi = self._rows(sc, new, b)
+            R = R.tocsr()
+            h.addRows(len(new), rlo, rhi, R.nnz, R.indptr[:-1].astype(np.int32), R.indices.astype(np.int32), R.data)
+            order += new
+        y = np.array(h.getSolution().row_dual)
+        mc, s, T = self.mc, self.s, self.T
+        row = np.cumsum(b["keep_row"]) - 1
+        lam = np.array([y[row[mc.row_tag[("bal", t)][0]]] for t in range(T)])
+        mu = np.array([y[row[mc.row_tag[("sr", t)][0]]] for t in range(T)])
+        H, nA = self.ptdf(getattr(sc, "l_out", ()) or ()), b["A"].shape[0]
+        lmp = np.repeat(lam[:, None], s.n_bus, 1)
+        for i, (t, l) in enumerate(order):
+            lmp[t] += y[nA + i] * H[l]
+        u = np.zeros((T, s.G))
+        uo = mc.off["u"][0]
+        for g in range(s.G):
+            if b["rep"][g] == g:
+                cnt = x[[b["new_of"][uo + t * s.G + g] for t in range(T)]]
+                u[:, b["members"][g]] = (cnt / len(b["members"][g]))[:, None]
+        obj = float(h.getInfo().objective_function_value)
+        return SimpleNamespace(obj=obj, u=u, lmp=lmp, mu=mu, flow=self.flows(x, sc, b), x=x, mon=set(order),
+                               time=time.perf_counter() - t0)
+
+    def system_rows(self, sc, b, kinds):
+        """Implied system rows per hour (round 11), explicit so that the MILP solver can derive cuts from them:
+            cap: sum_g pmax_g U_g,t + sum_j r_j,t + sum_n shed_n,t + short_t >= D_t + SR_t
+            min: sum_g pmin_g U_g,t + sum_j r_j,t - sum_n spill_n,t <= D_t
+            res: sum_g (pmax_g - pmin_g) U_g,t + short_t >= SR_t
+        (U: counts, r: renewables, D: demand, SR: reserve requirement). Every feasible solution satisfies both: cap is the
+        sum of the units' headroom rows (res + pmin U + ps <= pmax U) with the balance and the reserve requirement, spill
+        dropped; min is the balance with segment outputs and shed dropped; res is the headroom rows summed with the
+        reserve requirement, segment outputs dropped. So the MILP's optimum and its LP relaxation are
+        unchanged; what changes is that knapsack covers and MIR cuts on the lumpy capacities come from single rows.
+        Returns (rows, lo, hi)."""
+        mc, s, T = self.mc, self.s, self.T
+        cache = b.setdefault("_sysrows", {})
+        if kinds not in cache:
+            def col(name, t, j):
+                o, k = mc.off[name]
+                return b["new_of"][o + t * k + j]
+            reps = [g for g in range(s.G) if b["rep"][g] == g]
+            rows, cols, vals, tags = [], [], [], []
+            for t in range(T):
+                if "cap" in kinds:
+                    i = len(tags)
+                    for g in reps:
+                        rows.append(i); cols.append(col("u", t, g)); vals.append(float(s.pmax[g]))
+                    for name in ("r", "shed", "short"):
+                        for j in range(mc.off[name][1]):
+                            rows.append(i); cols.append(col(name, t, j)); vals.append(1.0)
+                    tags.append(("cap", t))
+                if "res" in kinds:
+                    i = len(tags)
+                    for g in reps:
+                        rows.append(i); cols.append(col("u", t, g)); vals.append(float(s.pmax[g] - s.pmin[g]))
+                    rows.append(i); cols.append(col("short", t, 0)); vals.append(1.0)
+                    tags.append(("res", t))
+                if "min" in kinds:
+                    i = len(tags)
+                    for g in reps:
+                        rows.append(i); cols.append(col("u", t, g)); vals.append(float(s.pmin[g]))
+                    for j in range(mc.off["r"][1]):
+                        rows.append(i); cols.append(col("r", t, j)); vals.append(1.0)
+                    for j in range(mc.off["spill"][1]):
+                        rows.append(i); cols.append(col("spill", t, j)); vals.append(-1.0)
+                    tags.append(("min", t))
+            cache[kinds] = (sp.csr_matrix((vals, (rows, cols)), shape=(len(tags), b["A"].shape[1])), tags)
+        M, tags = cache[kinds]
+        D = np.asarray(sc.load).sum(1)
+        lo = np.array([D[t] + sc.sr[t] if k == "cap" else sc.sr[t] if k == "res" else -np.inf for k, t in tags])
+        hi = np.array([D[t] if k == "min" else np.inf for k, t in tags])
+        return M, lo, hi
+
     def solve(self, sc, mon, fix=None, gap=5e-3, time_limit=60.0, start=None, max_rounds=50, cfix=None, opts=None,
-              relax=None, target=None):
+              relax=None, target=None, sys_rows=()):
         """Reduced (fix: per-unit {(t, g): 0/1}; cfix: per-group counts {(t, rep): k}) or full MILP with lazy line
         limits on the aggregated model. start: an aggregated solution vector. relax: boolean mask of aggregated columns
         made continuous (a relaxation: its bound is valid for the full problem; one round, no line check, x is None
-        unless every column is integral). target: stop as soon as the dual bound reaches it. Returns dict(x
-        (aggregated), u (per unit), obj, bound, time, rounds, n_mon, mon, ok, status)."""
+        unless every column is integral). target: stop as soon as the dual bound reaches it. sys_rows: implied system
+        rows to add (system_rows kinds, e.g. ("cap", "min")). Returns dict(x (aggregated), u (per unit), obj, bound,
+        time, rounds, n_mon, mon, ok, status)."""
         t0 = time.perf_counter()
         b = self.model(getattr(sc, "g_out", ()) or ())
         lo, hi, lb, ub = self.bounds(sc, b, fix)
@@ -271,8 +389,11 @@ class AggScreenedUC:
                         e.data_in.user_interrupt = True
                 h.cbMipInterrupt.subscribe(cb)
         mon, rounds, x0, r = set(mon), 0, start, None
+        S = self.system_rows(sc, b, tuple(sys_rows)) if sys_rows else None
         while True:
             R, rlo, rhi = self._rows(sc, sorted(mon), b)
+            if S is not None:
+                R, rlo, rhi = sp.vstack([R, S[0]], format="csr"), np.r_[rlo, S[1]], np.r_[rhi, S[2]]
             left = max(time_limit - (time.perf_counter() - t0), 1.0)
             r = highs_solve(b["c"], sp.vstack([b["A"], R], format="csr"), np.r_[lo, rlo], np.r_[hi, rhi], lb, ub,
                             integ, left, gap, start=x0, opts=opts, hook=hook)
@@ -316,7 +437,8 @@ def count_fixings(p, agg: AggScreenedUC, sc, delta, delta_c=None, fix=None):
 
 def agg_certified_pipeline(agg: AggScreenedUC, sc, p, rel, delta, delta_c=None, eps=5e-3, eps_lp=None,
                            time_limit=60.0, fix=None, counts=True, opts=None, probe=False, proof_opts=None,
-                           red_eps=None, ladder=None):
+                           red_eps=None, ladder=None, gap_probe=False, mon=None, cutoff=False, trust_opts=None,
+                           sys_rows=(), red_sys_rows=()):
     """The certified pipeline (otsl.screen.certified_pipeline) on the aggregated model: per-unit confidence fixings
     (one threshold delta, rows min up/down cannot complete released) become count bounds; with counts=True every
     (hour, group) not wholly fixed is also fixed to round(sum p) when that sum is within delta_c of an integer
@@ -328,7 +450,17 @@ def agg_certified_pipeline(agg: AggScreenedUC, sc, p, rel, delta, delta_c=None, 
     options of the proof step only (default opts). red_eps: the reduced MILP's gap (default eps). ladder: a second,
     looser threshold; when the LP bound does not certify the first reduced schedule, the reduced MILP is solved again
     with only the decisions min(p, 1 - p) <= ladder fixed (warm-started; the first schedule satisfies them) before
-    the proof step. Returns (u per unit, info)."""
+    the proof step. gap_probe=True (round 10, with probe): the proof only has to rule out schedules cheaper than
+    (1 - eps) C, so probing fixes every decision whose flip costs more than (1 - eps) C - z_LP (not C - z_LP) and the
+    proof stops as soon as the restricted bound reaches (1 - eps) C; the recorded cert_bound is min(restricted bound,
+    (1 - eps) C), a bound of the full problem. cutoff=True (with gap_probe): the proof MILP also gets (1 - eps) C as
+    its objective cutoff (it only looks for schedules cheaper than that; 'Infeasible' then proves the candidate).
+    mon: the initial line rows (default: lines the LP loads to 99 %). trust_opts: the proof step's HiGHS options when
+    the candidate needs no slack (no load shed, over-generation or reserve shortfall: the confident fixings were
+    consistent, so the proof is bound work); a candidate that needs slack keeps proof_opts (the solver's primal
+    heuristics look for a better schedule). sys_rows / red_sys_rows: implied system rows (AggScreenedUC.system_rows)
+    added to the proof MILP / to the reduced MILP (round 11).
+    Returns (u per unit, info)."""
     from .screen import confidence_fixings, monitored_from_lp
     t0 = time.perf_counter()
     if fix is None:
@@ -338,15 +470,15 @@ def agg_certified_pipeline(agg: AggScreenedUC, sc, p, rel, delta, delta_c=None, 
         for t in range(agg.T):
             fix[(t, int(g))] = 0
     cfix = count_fixings(p, agg, sc, delta, delta_c, fix) if counts else {}
-    mon = monitored_from_lp(rel.flow, agg.s.fmax)
+    mon = monitored_from_lp(rel.flow, agg.s.fmax) if mon is None else set(mon)
     reps = eps if red_eps is None else red_eps
-    cand = agg.solve(sc, mon, fix=fix, gap=reps, time_limit=time_limit, cfix=cfix, opts=opts)
+    cand = agg.solve(sc, mon, fix=fix, gap=reps, time_limit=time_limit, cfix=cfix, opts=opts, sys_rows=red_sys_rows)
     info = dict(n_fixed=len(fix), n_cfix=len(cfix), cfix_dropped=False)
     if cand["x"] is None and cfix:
-        cand = agg.solve(sc, mon, fix=fix, gap=reps, time_limit=time_limit, opts=opts)
+        cand = agg.solve(sc, mon, fix=fix, gap=reps, time_limit=time_limit, opts=opts, sys_rows=red_sys_rows)
         info["cfix_dropped"] = True
     if cand["x"] is None:
-        cand = agg.solve(sc, mon, gap=eps, time_limit=time_limit, opts=opts)
+        cand = agg.solve(sc, mon, gap=eps, time_limit=time_limit, opts=opts, sys_rows=sys_rows)
         info["fallback"] = True
     info.update(red_obj=cand["obj"], red_rounds=cand["rounds"], red_s=time.perf_counter() - t0, n_mon=cand["n_mon"],
                 u_red=cand["u"])
@@ -370,16 +502,33 @@ def agg_certified_pipeline(agg: AggScreenedUC, sc, p, rel, delta, delta_c=None, 
             if lp_gap <= (eps if eps_lp is None else eps_lp):
                 info.update(cert="lp2", lp_gap=float(lp_gap), cert_s=time.perf_counter() - t1)
                 return cand["u"], info
-    exact = None
+    exact, target = None, None
     if probe:
         from .probe import probe_fixings
-        exact, _, _ = probe_fixings(agg.s, sc, rel.lmp, rel.mu, rel.obj, C)
+        # gap-aware (round 10): only schedules cheaper than (1 - eps) C can refute the candidate, so every decision
+        # whose flip costs more than that is fixed, and the proof stops once the restricted bound reaches it
+        target = (1 - eps) * C if gap_probe else None
+        exact, _, _ = probe_fixings(agg.s, sc, rel.lmp, rel.mu, rel.obj, C if target is None else target)
         info["n_exact"] = len(exact)
+    popts = opts if proof_opts is None else proof_opts
+    if trust_opts is not None:
+        info["cand_slack"] = agg.slack(cand["x"], agg.model(getattr(sc, "g_out", ()) or ()))
+        if info["cand_slack"] < 1e-6:
+            popts = trust_opts
+    if cutoff and target is not None:
+        popts = dict(popts or {}, objective_bound=float(target))
     z = agg.solve(sc, set(mon) | set(cand["mon"]), fix=exact, gap=eps, time_limit=time_limit, start=cand["x"],
-                  opts=opts if proof_opts is None else proof_opts)
+                  opts=popts, target=target, sys_rows=sys_rows)
     u = z["u"] if z["x"] is not None and z["obj"] <= C else cand["u"]
+    bound = z["bound"]
+    if target is not None:
+        # the restricted problem holds every schedule cheaper than target: min(its bound, target) bounds the full problem
+        if not np.isfinite(bound):               # no finite bound: restricted problem infeasible (search done) or none
+            bound = np.inf if z.get("status") in ("Optimal", "Infeasible", "Interrupted by user") else -np.inf
+        info["cert_bound_restricted"] = z["bound"]
+        bound = min(bound, target)
     info.update(cert="milp", lp_gap=float(lp_gap), cert_s=time.perf_counter() - t1, cert_obj=z["obj"],
-                cert_bound=z["bound"], cert_rounds=z["rounds"], cert_status=z.get("status"))
+                cert_bound=bound, cert_rounds=z["rounds"], cert_status=z.get("status"))
     return u, info
 
 

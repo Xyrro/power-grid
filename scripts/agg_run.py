@@ -21,6 +21,8 @@ COST = {("uc12", "val"): 1.0, ("uc12", "tf"): 1.2, ("uc12", "shift"): 1.0, ("uc2
 
 
 def items(phase):
+    if phase == "xval":                       # round 10's exploration: every third validation instance
+        return [("uc12", "val", k) for k in range(0, 360, 3)]
     if phase.startswith("val"):
         return [("uc12", "val", k) for k in range(360)]
     out = [("uc12", "tf", k) for k in range(120)]
@@ -49,7 +51,7 @@ def claim(folder, it, tag):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--phase", choices=("val", "val2", "val3", "test", "test2"), required=True,
+    ap.add_argument("--phase", choices=("xval", "val", "val2", "val3", "test", "test2"), required=True,
                     help="val2 / val3: further validation passes, test2: a second test pass (round 9), each with its own "
                          "folder and reference solves")
     ap.add_argument("--tag", default="")

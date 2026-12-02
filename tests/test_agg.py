@@ -71,3 +71,44 @@ def test_aggregated_certified_pipeline():
         C = m.solve_dispatch(sc, u).obj
         bound = rel.obj if info["cert"] == "lp" else info["cert_bound"]
         assert (C - bound) / C <= 5e-3 + 1e-9
+
+
+def test_aggregated_relaxation_matches_the_network_lp():
+    s, sc, m = _setup()
+    ag = AggScreenedUC(s, T=m.T)
+    rel = m.solve_dispatch(sc, None, relax=True)
+    ar = ag.relaxation(sc)
+    assert abs(ar.obj - rel.obj) <= 1e-7 * abs(rel.obj)                # same optimum
+    assert np.allclose(ar.lmp, rel.lmp, atol=1e-6 * np.abs(rel.lmp).max())  # same prices (unique duals here)
+    assert np.allclose(ar.mu, rel.mu, atol=1e-6 * max(np.abs(rel.mu).max(), 1.0))
+    assert not ag.violated(ar.x, sc, ag.model())                      # every line limit holds
+
+
+def test_gap_aware_probing_certifies_with_a_valid_bound():
+    s, sc, m = _setup()
+    ag = AggScreenedUC(s, T=m.T)
+    rel = ag.relaxation(sc)
+    opt = m.solve_uc(sc, mip_gap=1e-6)
+    p = np.clip(rel.u, 0, 1)
+    h0 = dict(mip_heuristic_effort=0.0, mip_heuristic_run_rins=False, mip_heuristic_run_rens=False,
+              mip_allow_restart=False)
+    for eps, kw in ((5e-3, {}), (1e-3, {}), (5e-3, dict(cutoff=True)), (1e-3, dict(trust_opts=h0))):
+        u, info = agg_certified_pipeline(ag, sc, p, rel, 0.3, eps=eps, counts=False, probe=True, gap_probe=True,
+                                         eps_lp=1e-6, **kw)          # eps_lp forces the proof step
+        C = m.solve_dispatch(sc, u).obj
+        assert info["cert"] == "milp" and info["cert_bound"] <= opt.obj * (1 + 1e-6)   # valid for the full problem
+        assert (C - info["cert_bound"]) / C <= eps + 1e-9
+
+
+def test_system_rows_are_implied():
+    s, sc, m = _setup()
+    ag = AggScreenedUC(s, T=m.T)
+    b = ag.model()
+    rel = ag.relaxation(sc)
+    z = ag.solve(sc, rel.mon, gap=1e-6)
+    M, lo, hi = ag.system_rows(sc, b, ("cap", "min", "res"))
+    for x in (z["x"], rel.x):                                     # the MILP optimum and the LP optimum satisfy them
+        v = M @ x
+        assert np.all(v >= lo - 1e-6) and np.all(v <= hi + 1e-6)
+    zr = ag.solve(sc, rel.mon, gap=1e-6, sys_rows=("cap", "min"))
+    assert abs(zr["obj"] - z["obj"]) <= 2e-6 * z["obj"]           # same optimum
