@@ -28,7 +28,14 @@ Methods (names as in the records):
                               (no shed, over-generation or reserve shortfall), the solver's defaults otherwise
                            K  (round 11) the implied capacity rows in the proof MILP (AggScreenedUC.system_rows "cap");
                               M: the capacity and minimum-generation rows ("cap", "min"); k / m: in the reduced MILP too
-  agg:full@0.5%[:K|:M]   round 8's exact aggregated MILP [with the capacity / capacity and minimum-generation rows]
+                           W  (round 12) the LP relaxation of A warm-started from the nearest training instance's basis
+                              and line rows (otsl.agg.LPLibrary; uc12 only, cold elsewhere); the lookup is timed
+                           C  (round 12) bound carry-over between line rounds in every MILP (AggScreenedUC.solve carry)
+                           e  (round 12) the reserve capability row with the system rows ("res")
+                           b  (round 12) strong branching trusted after 2 evaluations in the proof (mip_pscost_minreliable)
+                           Z  (round 12) the reduced MILP stops once the LP bound proves its incumbent or its own bound
+                              shows that it cannot (agg_certified_pipeline red_certify)
+  agg:full@0.5%[:<flags>] round 8's exact aggregated MILP; flags K / M (rows), e (reserve row), C (carry-over)
   <pred>: ens5 (round 7's five networks averaged), s0 (one network), lp (LP values), lag<tau> (probing margins >= tau
           z_LP, no learning)
 The reduced schedule of every certified pipeline is priced too (not timed). Every delivered schedule is priced by the
@@ -75,10 +82,12 @@ def main():
     ap.add_argument("--methods", required=True, help="comma list of method names (module docstring)")
     ap.add_argument("--ltf", default="results/unified/retime/tune/ltfx_tune_knn_1.json")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--transfer", action="store_true",
+                    help="round 12: allow the 12 h networks on the congested benchmark (same system and horizon)")
     a = ap.parse_args()
     os.chdir(os.path.dirname(HERE))
     torch.set_num_threads(1)
-    if a.bench != "uc12":
+    if a.bench != "uc12" and not (a.bench == "hard" and a.set == "val"):     # hard val: scripts/r12_hard_val.py
         a.set = "tf"
     key = dict(bench=a.bench, set=a.set, k=a.k)
     if os.path.exists(a.out):
@@ -92,7 +101,7 @@ def main():
     ag = AggScreenedUC(sysm, T=T)
     g_out = tuple(getattr(sc, "g_out", ()) or ())
     names = [x for x in a.methods.split(",") if x]
-    learned = a.bench == "uc12"
+    learned = a.bench == "uc12" or (a.transfer and a.bench == "hard")
     if not learned:                                   # no learned model of uc24 / hard was kept: learning-free methods only
         names = [n for n in names if n != "ltf_knn_1" and not (
             n.startswith(("acert:", "r10:")) and not n.split(":")[1].startswith(("lp", "lag")))]
@@ -100,8 +109,12 @@ def main():
     nets, knn, thr_ltf = [], None, None
     if learned and (preds & {"ens5", "s0"}):
         from uc_m1x_train import featurizer, load_net
-        feat = featurizer(sysm)
-        nets = [load_net(f"results/uc12/m1x_pol_n2000_gnnt_s{s}.pt", "gnnt", sysm, feat) for s in range(5)]
+        s12 = sysm
+        if a.bench != "uc12":                         # transfer: the networks' own system and preprocessing (12 h)
+            from otsl.uc import load_rts_gmlc
+            s12 = load_rts_gmlc()
+        feat = featurizer(s12)
+        nets = [load_net(f"results/uc12/m1x_pol_n2000_gnnt_s{s}.pt", "gnnt", s12, feat) for s in range(5)]
     if "ltf_knn_1" in names:
         from otsl.b3 import load_b3
         knn = KNNProb(sysm, load_b3("data/generated/uc12/train.npz"), k=50)
@@ -115,6 +128,16 @@ def main():
     ag.relaxation(sc)
     arel = ag.relaxation(sc)
     t_arel = arel.time
+    lib_path = {"uc12": "data/generated/uc12/lp_library.npz"}.get(a.bench)
+    arel_w, t_arel_w = arel, t_arel
+    if any(n.startswith("r10:") and "W" in n.split(":")[3] for n in names) and lib_path and os.path.exists(lib_path):
+        from otsl.agg import LPLibrary
+        lib = LPLibrary(lib_path)
+        ag.relaxation(sc, warm=lib.nearest(sc))     # warm-up
+        t0 = time.perf_counter()
+        w = lib.nearest(sc)
+        arel_w = ag.relaxation(sc, warm=w)
+        t_arel_w = time.perf_counter() - t0
 
     def feats(r):
         return dict(load=sc.load[None], avail=sc.avail[None], u0=sc.u0[None], sr=sc.sr[None],
@@ -139,13 +162,17 @@ def main():
 
     meth = {}
 
+    def rows_of(flags):
+        rows = ("cap", "min") if "M" in flags or "m" in flags else ("cap",) if "K" in flags or "k" in flags else ()
+        return rows + ("res",) if rows and "e" in flags else rows
+
     def full(ck, g):
         r = ck("milp", solve_milp, m, sc, {}, tl, g)
         return r.get("u"), dict(obj=r["obj"], bound=r["bound"], status=r["status"], mip_gap=r["mip_gap"])
 
-    def afull(ck, srows=()):
+    def afull(ck, srows=(), carry=False):
         ck.add("lp_relaxation", t_rel)
-        z = ck("milp", ag.solve, sc, monitored_from_lp(rel.flow, sysm.fmax), None, EPS, tl, sys_rows=srows)
+        z = ck("milp", ag.solve, sc, monitored_from_lp(rel.flow, sysm.fmax), None, EPS, tl, sys_rows=srows, carry=carry)
         return z["u"], dict(obj=z["obj"], bound=z["bound"], status=z["status"], rounds=z["rounds"], n_mon=z["n_mon"],
                             lines_ok=z["ok"])
 
@@ -162,29 +189,31 @@ def main():
 
     def cert(ck, pred, dl, flags):
         agg_lp = "A" in flags
-        r = arel if agg_lp else rel
-        ck.add("lp_relaxation", t_arel if agg_lp else t_rel)
+        r = (arel_w if "W" in flags else arel) if agg_lp else rel
+        ck.add("lp_relaxation", (t_arel_w if "W" in flags else t_arel) if agg_lp else t_rel)
         p = ck("inference", probs, pred, r)
-        mon = (set(arel.mon) | monitored_from_lp(arel.flow, sysm.fmax)) if agg_lp else None
+        mon = (set(r.mon) | monitored_from_lp(r.flow, sysm.fmax)) if agg_lp else None
         opts = dict(NOSUB) if "n" in flags else {}
         if "R" in flags:
             opts["mip_allow_restart"] = False
         popts = dict(H0) if "h" in flags else dict(opts)
         if "r" in flags or "R" in flags:
             popts["mip_allow_restart"] = False
+        if "b" in flags:
+            popts["mip_pscost_minreliable"] = 2
         tops = dict(popts, **H0) if "S" in flags else None
-        srows = ("cap", "min") if "M" in flags or "m" in flags else ("cap",) if "K" in flags or "k" in flags else ()
+        srows = rows_of(flags)
         rrows = srows if "k" in flags or "m" in flags else ()
         return ck("certified", agg_certified_pipeline, ag, sc, p, r, dl, None, EPS, None, tl, None, False, opts or None,
                   "x" in flags or "g" in flags, popts or None, None, None, "g" in flags, mon, "c" in flags, tops,
-                  srows, rrows)
+                  srows, rrows, "C" in flags, "Z" in flags)
 
     for n in names:
         if n.startswith("full@"):
             meth[n] = (lambda ck, g=float(n[5:-1]) / 100: full(ck, g))
         elif n.startswith("agg:full@0.5%"):
             kind = n.split(":")[2] if n.count(":") == 2 else ""
-            meth[n] = (lambda ck, sr=("cap", "min") if kind == "M" else ("cap",) if kind == "K" else (): afull(ck, sr))
+            meth[n] = (lambda ck, sr=rows_of(kind), cy="C" in kind: afull(ck, sr, cy))
         elif n == "ltf_knn_1":
             meth[n] = ltf
         elif n.startswith("acert:"):                     # round 8's pipeline: acert:<pred>+x:<d>
@@ -200,7 +229,7 @@ def main():
     order = sorted(meth)
     np.random.default_rng([zlib.crc32(f"{a.bench}/{a.set}/{a.k}".encode()), a.seed]).shuffle(order)
     rec = dict(key, **host_info(), order=order, c_rel=float(rel.obj), c_arel=float(arel.obj), stored_c_rel=stored_c_rel,
-               t_rel=t_rel, t_arel=t_arel, n_mon_arel=len(arel.mon), g_out=list(g_out),
+               t_rel=t_rel, t_arel=t_arel, t_arel_w=t_arel_w, n_mon_arel=len(arel.mon), g_out=list(g_out),
                l_out=list(getattr(sc, "l_out", ()) or ()), loadavg0=os.getloadavg()[0], runs={})
     t_start = time.time()
     for name in order:

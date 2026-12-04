@@ -17,12 +17,14 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SHIFTS = ("load_hi", "load_lo", "ren_hi", "gen_out", "line_out", "night")
-COST = {("uc12", "val"): 1.0, ("uc12", "tf"): 1.2, ("uc12", "shift"): 1.0, ("uc24", "tf"): 6.0, ("hard", "tf"): 4.0}
+COST = {("hard", "val"): 4.0, ("uc12", "val"): 1.0, ("uc12", "tf"): 1.2, ("uc12", "shift"): 1.0, ("uc24", "tf"): 6.0, ("hard", "tf"): 4.0}
 
 
 def items(phase):
     if phase == "xval":                       # round 10's exploration: every third validation instance
         return [("uc12", "val", k) for k in range(0, 360, 3)]
+    if phase == "hval":                       # round 12: the congested benchmark's validation split (60)
+        return [("hard", "val", k) for k in range(60)]
     if phase.startswith("val"):
         return [("uc12", "val", k) for k in range(360)]
     out = [("uc12", "tf", k) for k in range(120)]
@@ -51,7 +53,7 @@ def claim(folder, it, tag):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--phase", choices=("xval", "val", "val2", "val3", "test", "test2"), required=True,
+    ap.add_argument("--phase", choices=("xval", "hval", "val", "val2", "val3", "test", "test2"), required=True,
                     help="val2 / val3: further validation passes, test2: a second test pass (round 9), each with its own "
                          "folder and reference solves")
     ap.add_argument("--tag", default="")
@@ -60,6 +62,7 @@ def main():
     ap.add_argument("--methods", default="", help="passed to agg_eval.py --methods")
     ap.add_argument("--script", default="scripts/agg_eval.py", help="the evaluation script (a frozen copy while another pass runs)")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--transfer", action="store_true", help="passed to the evaluation script (scripts/r10_eval.py)")
     a = ap.parse_args()
     os.chdir(ROOT)
     order = sorted(items(a.phase), key=lambda x: (-cost(x), x))
@@ -83,6 +86,8 @@ def main():
             cmd += ["--acert", a.acert]
         if a.methods:
             cmd += ["--methods", a.methods]
+        if a.transfer:
+            cmd += ["--transfer"]
         t0, l0 = time.time(), os.getloadavg()[0]
         p = subprocess.run(cmd, env=env, cwd=ROOT, capture_output=True, text=True)
         rec = dict(bench=it[0], set=it[1], k=it[2], rc=p.returncode, start=t0, wall=time.time() - t0, loadavg0=l0,

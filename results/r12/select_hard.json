@@ -1,0 +1,91 @@
+{
+ "n": 60,
+ "choice": null,
+ "choice_free": "r10:lag0.001:0.4:AgnrmC",
+ "best_sp": null,
+ "best_sp_free": 12.650912451307784,
+ "rule": "the largest geometric-mean speed-up over the full MILP at 0.1 % among the round 10 candidates (learned: the networks' predictions; learning-free: lag / lp); among those within 3 % of it, the lowest mean gap",
+ "rows": {
+  "r10:lag0.001:0.4:Agnrm": {
+   "n": 60,
+   "gap_mean": 0.1183951637800876,
+   "gap_max": 0.49999999964674996,
+   "served": 95.0,
+   "time_mean": 4.676010913849998,
+   "sp_geo": 11.92960676977269,
+   "proven_lp": 13
+  },
+  "r10:lag0.001:0.4:AgnrmC": {
+   "n": 60,
+   "gap_mean": 0.1206350208929055,
+   "gap_max": 0.49999999964674996,
+   "served": 95.0,
+   "time_mean": 4.391995278550001,
+   "sp_geo": 12.650912451307784,
+   "proven_lp": 13,
+   "vs_base": 1.0604634918363562,
+   "vs_base_ci": [
+    1.0272046644139463,
+    1.1000487921268038
+   ]
+  },
+  "r10:lag0.001:0.4:AgnrmeC": {
+   "n": 60,
+   "gap_mean": 0.13612813479028368,
+   "gap_max": 0.49999999964674996,
+   "served": 95.0,
+   "time_mean": 4.3842708875500005,
+   "sp_geo": 12.315150225561807,
+   "proven_lp": 13,
+   "vs_base": 1.0323182032090124,
+   "vs_base_ci": [
+    0.9892588567249043,
+    1.0780761343950296
+   ]
+  },
+  "agg:full@0.5%:M": {
+   "n": 60,
+   "gap_mean": 0.12065991484095437,
+   "gap_max": 0.498782193161471,
+   "served": 96.66666666666667,
+   "time_mean": 12.021378579066667,
+   "sp_geo": 4.927497277433739,
+   "proven_lp": 0,
+   "vs_base": 0.41304775358724005,
+   "vs_base_ci": [
+    0.355200346105237,
+    0.48370410771352207
+   ]
+  },
+  "agg:full@0.5%:MC": {
+   "n": 60,
+   "gap_mean": 0.12584870365965212,
+   "gap_max": 0.498782193161471,
+   "served": 96.66666666666667,
+   "time_mean": 10.392661930533334,
+   "sp_geo": 5.502096322851228,
+   "proven_lp": 0,
+   "vs_base": 0.4612135528886393,
+   "vs_base_ci": [
+    0.39753459770270766,
+    0.5311863170884631
+   ]
+  },
+  "agg:full@0.5%:MeC": {
+   "n": 60,
+   "gap_mean": 0.10716248664203043,
+   "gap_max": 0.4936067915669405,
+   "served": 98.33333333333333,
+   "time_mean": 9.951908591616666,
+   "sp_geo": 5.431299284703086,
+   "proven_lp": 0,
+   "vs_base": 0.45527898693735197,
+   "vs_base_ci": [
+    0.3931258106115236,
+    0.5283166588495029
+   ]
+  }
+ },
+ "choice_exact": "agg:full@0.5%:MeC",
+ "best_sp_exact": 5.502096322851228
+}

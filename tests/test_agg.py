@@ -112,3 +112,24 @@ def test_system_rows_are_implied():
         assert np.all(v >= lo - 1e-6) and np.all(v <= hi + 1e-6)
     zr = ag.solve(sc, rel.mon, gap=1e-6, sys_rows=("cap", "min"))
     assert abs(zr["obj"] - z["obj"]) <= 2e-6 * z["obj"]           # same optimum
+
+
+def test_warm_started_relaxation_and_bound_carry_over_are_exact(tmp_path):
+    from otsl.agg import LPLibrary
+    s, sc, m = _setup()
+    ag = AggScreenedUC(s, T=m.T)
+    # a one-instance library built from a different scenario of the same system
+    sc2 = make_scenario(s, 120, np.random.default_rng(7), T=m.T, start=8)
+    r2 = ag.relaxation(sc2)
+    np.savez(tmp_path / "lib.npz", X=LPLibrary.features(sc2)[None], u0=np.asarray(sc2.u0, np.int8)[None],
+             cs=r2.basis[0], rs=r2.basis[1], lines=np.array(r2.lines, np.int32).reshape(-1, 2),
+             cs_off=np.array([0, len(r2.basis[0])]), rs_off=np.array([0, len(r2.basis[1])]),
+             ln_off=np.array([0, len(r2.lines)]))
+    lib = LPLibrary(tmp_path / "lib.npz")
+    cold, warm = ag.relaxation(sc), ag.relaxation(sc, warm=lib.nearest(sc))
+    assert abs(cold.obj - warm.obj) <= 1e-7 * abs(cold.obj)
+    assert np.allclose(cold.lmp, warm.lmp, atol=1e-6 * np.abs(cold.lmp).max())
+    # bound carry-over: the same optimum, and the returned bound is valid
+    opt = ag.solve(sc, set(), gap=1e-6)
+    z = ag.solve(sc, set(), gap=5e-3, carry=True, sys_rows=("cap", "min", "res"))
+    assert z["ok"] and z["bound"] <= opt["obj"] * (1 + 1e-6) and (z["obj"] - z["bound"]) / z["obj"] <= 5e-3 + 1e-9

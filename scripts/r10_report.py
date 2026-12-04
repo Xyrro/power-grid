@@ -87,6 +87,8 @@ def main():
                  f"{row['time_mean']:.2f} | {row['sp_geo']:.1f}× | {lp if any('cert' in x for x in v) else '–'} | {vs} |")
     if a.select:
         def choose(cands):
+            if not cands:
+                return None, None
             best = max(out[n]["sp_geo"] for n in cands)
             near = [n for n in cands if out[n]["sp_geo"] >= best / 1.03]
             return min(near, key=lambda n: out[n]["gap_mean"]), best

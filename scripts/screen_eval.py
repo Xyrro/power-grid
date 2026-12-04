@@ -79,6 +79,10 @@ def instance(bench, s, k):
     if bench == "hard":
         from otsl.hard import load_split, sc_of
         sysm = load_rts_gmlc(line_scale=0.6)
+        if s == "val":                         # round 12: the validation split without MILPs (scripts/r12_hard_val.py)
+            d = dict(np.load("data/generated/hard/val_lp.npz"))
+            return sysm, 12, 600.0, OODScenario(load=d["load"][k], avail=d["avail"][k], u0=d["u0"][k], sr=d["sr"][k]), \
+                float(d["c_rel"][k])
         d = load_split("test")
         sc = sc_of(d, k)
         return sysm, 12, 600.0, OODScenario(load=sc.load, avail=sc.avail, u0=sc.u0, sr=sc.sr), float(d["c_rel"][k])
